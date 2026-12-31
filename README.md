@@ -59,18 +59,21 @@
 
 ### 便携版（不用装 Python）
 
+从 [Releases](https://github.com/Neus117/PGR-Story-QA/releases) 下载 `PGR-Story-QA-portable-v1.1.1.zip`（约 108 MB），解压后双击 `战双剧情问答.exe` 即可。自带 Python 运行库和**已经建好的剧情库**（3,736 关）。
+
+- 浏览器自动打开；关掉窗口，后台约 1~2 秒后退出
+- 首次要生成回答，点页面右上角「设置密钥」填入 DeepSeek API Key（没有 Key 也能查原文）
+- Windows 可能提示「未签名程序」，右键 exe →「属性」→ 勾「解除锁定」
+- 包内不含密钥、问答历史、日志；解压覆盖到旧目录也不会丢这些数据
+
+自己打包：
+
 ```bat
 pip install pyinstaller
 python scripts\build_portable.py
 ```
 
-产物在 `dist\战双剧情问答\`（约 212 MB，压缩后约 100 MB）：自带 Python 运行库和**已经建好的剧情库**，解压双击 `战双剧情问答.exe` 即可。
-
-- 浏览器自动打开；关掉窗口，后台约 1~2 秒后退出
-- 首次要生成回答，点页面右上角「设置密钥」填入 DeepSeek API Key（没有 Key 也能查原文）
-- Windows 可能提示「未签名程序」，右键 exe →「属性」→ 勾「解除锁定」
-
-> **本仓库不提供预构建的便携包下载。** 包里含 1,166 万字的剧情原文，整包公开分发涉及版权；只提供构建脚本，语料请用 `scripts\bootstrap.py` 自行抓取生成。
+产物在 `dist\战双剧情问答\`（约 221 MB）：自带 Python 运行库和已经建好的剧情库，解压双击 `战双剧情问答.exe` 即可。
 
 ### 从源码运行
 
