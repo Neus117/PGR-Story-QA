@@ -25,7 +25,7 @@ from .search import Searcher, SUMMARY_INTENT
 
 STORY_INTENT = __import__('re').compile(r'讲讲|讲一下|说说|故事|历程|经历|生平|人物线|传记|一生')
 BIO_INTENT = __import__('re').compile(r'介绍一下|介绍|是谁|什么来头|认识一下|人物介绍|简介')
-from .paths import ROOT, WEB
+from .paths import FROZEN, ROOT, WEB
 
 WEB = str(WEB)
 
@@ -813,9 +813,18 @@ def main(port: int | None = None, open_browser: bool = True,
     log = _log()
     port = int(port or DEFAULT_PORT)
     if not (DATA / "pgr.db").exists():
-        msg = "缺少 data/pgr.db，请先运行:  python scripts/bootstrap.py"
+        if FROZEN:
+            msg = "还没有剧情语料库。请先双击本目录里的「初始化语料.exe」，等它完成后重新打开本程序。"
+        else:
+            msg = "缺少 data/pgr.db，请先运行:  python scripts/bootstrap.py"
         print(msg)
         log.error(msg)
+        if FROZEN:
+            try:
+                import ctypes
+                ctypes.windll.user32.MessageBoxW(0, msg, "战双剧情问答", 0x40)
+            except Exception:
+                pass
         return 1
 
     url = f"http://127.0.0.1:{port}/"
