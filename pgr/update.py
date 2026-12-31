@@ -1,8 +1,8 @@
 """增量更新：检查 wiki 是否有新内容/改动，并按需抓取 → 清洗 → 重建索引。
 
 设计要点
-  · **不做全量重爬**。检查只用 2 次请求：一次 SMW 枚举（拿当前全部关卡），
-    一次 recentchanges（拿最近的编辑）。新增/删除靠集合对比，改动靠 recentchanges。
+  · **不做全量重爬**。检查只拉两样东西：SMW 枚举（拿当前全部关卡，分页取）
+    和 recentchanges（拿最近的编辑）。新增/删除靠集合对比，改动靠 recentchanges。
   · **限流友好**：抓取沿用 `Wiki` 的 4 秒/请求 + HTTP 567 分钟级冷却；
     连续两次「检查」之间至少隔 `CHECK_COOLDOWN`，连续两次「更新」至少隔 `APPLY_COOLDOWN`。
   · **失败不破坏现有数据**：抓取先落 raw/；解析和建索引失败时旧库仍在（索引写临时文件后原子替换）。
@@ -17,6 +17,7 @@ from datetime import datetime, timedelta
 
 from .paths import DATA
 from .wiki import Wiki, BASE
+from .enumerate import fetch_stage_map
 
 STATE = DATA / "sync.json"
 RAW = DATA / "raw"
@@ -69,38 +70,15 @@ def _local_titles() -> dict[str, dict]:
     return {r["title"]: r for r in rows}
 
 
-def _fetch_stage_map(w: Wiki) -> dict[str, dict]:
-    """SMW 枚举当前全部关卡（与 pgr/enumerate.py 同口径）。"""
-    rows: dict[str, dict] = {}
-    offset = 0
-    while True:
-        res = w.ask("[[剧情分类::+]]|?标题|?章节|?序号|?分类", limit=5000, offset=offset)
-        if "error" in res:
-            raise RuntimeError("SMW 查询失败: " + json.dumps(res["error"], ensure_ascii=False)[:300])
-        q = res.get("query", {})
-        results = q.get("results", {})
-        meta = q.get("meta", {})
-        for title, data in results.items():
-            po = data.get("printouts", {})
-            rows[title] = {
-                "title": title,
-                "title_prop": (po.get("标题") or [""])[0] if po.get("标题") else "",
-                "chapter": (po.get("章节") or [""])[0] if po.get("章节") else "",
-                "seq": (po.get("序号") or [None])[0] if po.get("序号") else None,
-                "cats": [c.get("fulltext", "").replace("分类:", "") for c in po.get("分类", []) if isinstance(c, dict)],
-            }
-        total = meta.get("count")
-        if not results or total is None or offset + len(results) >= total:
-            break
-        offset += len(results)
-    return rows
+def _recent_edits(w: Wiki, since: str, max_pages: int = 20) -> list[dict]:
+    """自 since 起被编辑过的页面（主命名空间）。
 
-
-def _recent_edits(w: Wiki, since: str, limit: int = 500) -> list[dict]:
-    """自 since 起被编辑过的页面（主命名空间）。"""
+    按 rcdir=newer 翻完全部 continuation。以前固定截到 500 条，超过 500 条编辑时
+    丢掉的恰好是**最近**那批，也就是用户最想更新的内容。
+    """
     out: list[dict] = []
     cont = {}
-    while True:
+    for _ in range(max_pages):
         params = {
             "action": "query", "list": "recentchanges",
             "rcprop": "title|timestamp", "rclimit": "500",
@@ -108,20 +86,17 @@ def _recent_edits(w: Wiki, since: str, limit: int = 500) -> list[dict]:
             "format": "json", "formatversion": "2",
         }
         params.update(cont)
-        q = "&".join(f"{k}={v}" for k, v in params.items())
-        try:
-            data = json.loads(w.get(f"{BASE}/api.php?{q}", "api", "rc:" + q))
-        except Exception:
-            break
+        # 必须交给 urlencode：rcstart 里的 +08:00 若原样拼进 URL，会被解成空格
+        data = w.api_json(params)
         out.extend(data.get("query", {}).get("recentchanges", []))
         nxt = data.get("continue")
-        if not nxt or len(out) >= limit:
-            break
+        if not nxt:
+            return out
         cont = nxt
-    return out
+    raise RuntimeError(f"最近修改超过 {max_pages} 页（{len(out)} 条）仍未取完")
 
 
-def check_updates(force: bool = False) -> dict:
+def check_updates(force: bool = False, with_rows: bool = False) -> dict:
     """只读：返回 {ok, new, changed, deleted, since, total}。不修改任何数据。"""
     st = load_state()
     now = time.time()
@@ -135,7 +110,7 @@ def check_updates(force: bool = False) -> dict:
     # 检查与抓取必须读实时数据：不能用本地 HTTP 缓存，否则永远看到第一次的结果
     w = Wiki(min_interval=4.0, use_cache=False)
     try:
-        remote = _fetch_stage_map(w)
+        remote = fetch_stage_map(w)
     except Exception as e:
         return {"ok": False, "error": "network", "message": f"连不上 wiki：{type(e).__name__}: {e}"}
 
@@ -144,18 +119,19 @@ def check_updates(force: bool = False) -> dict:
     deleted = sorted(set(local) - set(remote))
 
     since = st.get("last_sync") or (_now() - timedelta(days=7)).isoformat(timespec="seconds")
-    edits = []
     try:
         edits = [r["title"] for r in _recent_edits(w, since)]
-    except Exception:
-        pass
+    except Exception as e:
+        # 不能吞掉：吞掉就等于「没有改动」，会把新内容当成旧内容
+        return {"ok": False, "error": "network",
+                "message": f"连不上 wiki（最近修改查询）：{type(e).__name__}: {e}"}
     changed = sorted({t for t in edits if t in local and t not in new})
 
     st["checked_at"] = _now().isoformat(timespec="seconds")
     st["pages"] = len(remote)
     save_state(st)
 
-    return {
+    out = {
         "ok": True,
         "since": since,
         "checked_at": st["checked_at"],
@@ -167,6 +143,10 @@ def check_updates(force: bool = False) -> dict:
         "has_update": bool(new or changed or deleted),
         "recent_edits_scanned": len(edits),
     }
+    if with_rows:
+        # 供 apply_updates 直接复用，避免第二次枚举（多 4 次请求、还可能读到缓存）
+        out["stage_rows"] = remote
+    return out
 
 
 def _export_pages(w: Wiki, titles: list[str], progress=None) -> dict[str, str]:
@@ -182,8 +162,9 @@ def _export_pages(w: Wiki, titles: list[str], progress=None) -> dict[str, str]:
         }, "api", "export50:" + "|".join(chunk))
         try:
             root = ET.fromstring(body)
-        except ET.ParseError:
-            continue
+        except ET.ParseError as e:
+            # 静默跳过 = 这批页面在 raw/ 里缺失却没人知道
+            raise RuntimeError(f"导出响应不是合法 XML（{len(chunk)} 页）: {e}") from e
         for page in root.iter(NS + "page"):
             t = page.findtext(NS + "title") or ""
             rev = page.find(NS + "revision")
@@ -204,7 +185,8 @@ def apply_updates(plan: dict | None = None, progress=None) -> dict:
     st["last_apply_request"] = now
     save_state(st)
 
-    plan = plan or check_updates(force=True)
+    if plan is None:
+        plan = check_updates(force=True, with_rows=True)
     if not plan.get("ok"):
         return plan
     if not plan.get("has_update"):
@@ -237,8 +219,10 @@ def apply_updates(plan: dict | None = None, progress=None) -> dict:
     # 用本次枚举结果覆盖 stages.json（新增/删除都会反映出来）
     if progress:
         progress("更新关卡清单")
-    # 复用 check 刚写进缓存的枚举结果：几秒前的数据，没必要再走一次网络
-    remote = _fetch_stage_map(Wiki(min_interval=1.0))
+    # 复用 check 刚拿到的枚举结果；没有就现取（不能读缓存——缓存里可能是上次的旧清单）
+    remote = plan.get("stage_rows")
+    if remote is None:
+        remote = fetch_stage_map(Wiki(min_interval=4.0, use_cache=False))
     tmp = str(STAGES) + ".tmp"
     with open(tmp, "w", encoding="utf-8", newline="\n") as f:
         json.dump(sorted(remote.values(),

@@ -92,17 +92,20 @@ class Wiki:
                     cooldown = [120, 240, 480, 900][min(attempt, 3)]
                     self._log(f"  [567 blocked] cooling down {cooldown}s (attempt {attempt + 1}/{retries})")
                     last_err = Blocked(f"567 on {url}")
-                    time.sleep(cooldown)
+                    if attempt < retries - 1:
+                        time.sleep(cooldown)
                     continue
                 last_err = RuntimeError(f"HTTP {e.code} on {url}: {body[:200]}")
                 if e.code == 404:
                     raise FileNotFoundError(url)
-                time.sleep(5)
+                if attempt < retries - 1:
+                    time.sleep(5)
             except Exception as e:  # network hiccup
                 self._last = time.time()
                 last_err = e
                 self._log(f"  [net error] {e} (attempt {attempt + 1}/{retries})")
-                time.sleep(10 * (attempt + 1))
+                if attempt < retries - 1:
+                    time.sleep(10 * (attempt + 1))
         raise RuntimeError(f"giving up on {url}: {last_err}")
 
     def post(self, url: str, form: dict, cache_group: str, cache_name: str, retries: int = 4) -> str:
@@ -140,15 +143,18 @@ class Wiki:
                     cooldown = [120, 240, 480, 900][min(attempt, 3)]
                     self._log(f"  [567 blocked] cooling down {cooldown}s (attempt {attempt + 1}/{retries})")
                     last_err = Blocked(f"567 on {url}")
-                    time.sleep(cooldown)
+                    if attempt < retries - 1:
+                        time.sleep(cooldown)
                     continue
                 last_err = RuntimeError(f"HTTP {e.code} on {url}: {body[:300]}")
-                time.sleep(5)
+                if attempt < retries - 1:
+                    time.sleep(5)
             except Exception as e:
                 self._last = time.time()
                 last_err = e
                 self._log(f"  [net error] {e} (attempt {attempt + 1}/{retries})")
-                time.sleep(10 * (attempt + 1))
+                if attempt < retries - 1:
+                    time.sleep(10 * (attempt + 1))
         raise RuntimeError(f"giving up on POST {url}: {last_err}")
 
     def export(self, titles: list[str], cache_name: str) -> str:

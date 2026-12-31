@@ -293,7 +293,7 @@ class Handler(BaseHTTPRequestHandler):
                 def progress(text: str):
                     UPDATE_STATE["progress"] = text
 
-                plan = update_mod.check_updates(force=True)
+                plan = update_mod.check_updates(force=True, with_rows=True)
                 if not plan.get("ok"):
                     UPDATE_STATE.update({"state": "error",
                                          "message": plan.get("message", "检查失败"),
